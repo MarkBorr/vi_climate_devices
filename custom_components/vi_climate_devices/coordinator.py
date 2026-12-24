@@ -18,8 +18,8 @@ from vi_api_client import (
     ViAuthError,
     ViClient as ViessmannClient,
     ViCommandRejectedError,
+    ViConnectionError,
     ViError,
-    redact_sensitive,
 )
 
 from .const import DOMAIN, IGNORED_DEVICES
@@ -181,7 +181,7 @@ class ViClimateDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
     async def _perform_discovery(self) -> None:
         """Perform initial device discovery.
 
-        Fetches all installations and their devices/features to populate the
+        Fetches all installations and their devices to populate the
         internal device registry.
 
         Raises:
@@ -196,7 +196,7 @@ class ViClimateDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
             _LOGGER.warning("No devices found during discovery")
 
     async def async_get_full_inventory(self) -> list[Device]:
-        """Return every non-ignored device in a complete account inventory.
+        """List non-ignored devices, including offline ones, without fetching features.
 
         Raises:
             UpdateFailed: If the inventory cannot be completed.
@@ -206,24 +206,24 @@ class ViClimateDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
             if not installations:
                 raise update_failed()
 
+            # The regular gateway refresh loads features and isolates device
+            # failures. Keep offline identities for retries and removal checks.
+            installation_ids = {installation.id for installation in installations}
             all_devices: list[Device] = []
-            for installation in installations:
-                _LOGGER.debug(
-                    redact_sensitive(
-                        f"Fetching devices for installation ID: {installation.id}"
+            for gateway in await self.client.get_gateways():
+                if gateway.installation_id in installation_ids:
+                    all_devices.extend(
+                        await self.client.get_devices(
+                            gateway.installation_id, gateway.serial
+                        )
                     )
-                )
-                devices = await self.client.get_full_installation_status(
-                    installation.id
-                )
-                all_devices.extend(devices)
         except OAuth2TokenRequestError:
             raise
         except ViAuthError as err:
-            _LOGGER.warning("Viessmann authentication failed during discovery: %s", err)
+            _LOGGER.warning("Viessmann authentication failed during discovery")
             raise config_entry_auth_failed() from err
         except ViError as err:
-            _LOGGER.warning("Viessmann discovery failed: %s", err)
+            _LOGGER.warning("Viessmann discovery failed: %s", type(err).__name__)
             raise update_failed() from err
 
         return [device for device in all_devices if device.id not in IGNORED_DEVICES]
@@ -284,12 +284,11 @@ class ViClimateDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
                 except ViAuthError as err:
                     _LOGGER.warning(
                         "Viessmann authentication failed while refreshing "
-                        "gateway devices: %s",
-                        err,
+                        "gateway devices"
                     )
                     raise config_entry_auth_failed() from err
 
-                except ViError as err:
+                except ViConnectionError as err:
                     for device in gateway_devices:
                         key = device_key(device)
                         failed_device_keys.add(key)
@@ -297,6 +296,8 @@ class ViClimateDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
                         # Keep old data for recovery, but mark its entities unavailable.
                         updated_data[key] = device
 
+                except ViError as err:
+                    raise update_failed() from err
                 else:
                     refreshed_devices_by_id = {
                         device.id: device for device in refresh_result.refreshed_devices

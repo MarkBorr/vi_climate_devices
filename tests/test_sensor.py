@@ -242,9 +242,7 @@ async def test_auto_discovery_unit_mapping(hass: HomeAssistant, mock_client):
     # Arrange: Patch the mock client to return our custom device.
 
     with (
-        patch.object(
-            mock_client, "get_full_installation_status", return_value=[mock_device]
-        ),
+        patch.object(mock_client, "get_devices", return_value=[mock_device]),
         patch.object(
             mock_client,
             "refresh_gateway_devices",
@@ -332,9 +330,7 @@ async def test_decreasing_unknown_energy_is_not_a_counter(
     )
 
     with (
-        patch.object(
-            mock_client, "get_full_installation_status", return_value=[device]
-        ),
+        patch.object(mock_client, "get_devices", return_value=[device]),
         patch.object(
             mock_client,
             "refresh_gateway_devices",
