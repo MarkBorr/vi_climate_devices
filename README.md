@@ -262,6 +262,8 @@ This is a cloud-polling integration. After the initial account discovery, it
 refreshes known devices every **90 seconds** through the Viessmann API. It also
 performs a complete account inventory every **24 hours**, so newly available
 devices and features can take up to 24 hours to appear.
+An offline device stays in the polling list. Setup can proceed if another
+device responds, and the next regular poll retries the offline device.
 
 Writes and refreshes are serialized to prevent concurrent API requests. A
 successful supported control action immediately updates the relevant entity

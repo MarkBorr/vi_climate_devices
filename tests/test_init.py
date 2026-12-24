@@ -1,5 +1,6 @@
 """Tests for integration setup, unload, and auth bridge behavior."""
 
+from dataclasses import replace
 from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -14,13 +15,22 @@ from homeassistant.exceptions import (
     OAuth2TokenRequestError,
     OAuth2TokenRequestReauthError,
 )
-from homeassistant.helpers import config_entry_oauth2_flow, device_registry as dr
+from homeassistant.helpers import (
+    config_entry_oauth2_flow,
+    device_registry as dr,
+    entity_registry as er,
+)
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from pytest_homeassistant.common import (
     MockConfigEntry,
     async_fire_time_changed,
 )
-from vi_api_client import Device, FixtureViClient, ViAuthError
+from vi_api_client import (
+    Device,
+    FixtureViClient,
+    ViAuthError,
+    ViDeviceCommunicationError,
+)
 
 from custom_components.vi_climate_devices import (
     PLATFORMS,
@@ -517,3 +527,64 @@ async def test_unload_stops_polling_after_commands(
         async_fire_time_changed(hass)
         await hass.async_block_till_done()
         mock_client.refresh_gateway_devices.assert_not_awaited()
+
+
+async def test_setup_with_offline_eebus_preserves_registry_on_recovery(
+    hass: HomeAssistant, mock_client: FixtureViClient
+) -> None:
+    # Arrange: Only device 0 answers the individual fallback.
+    entry = _build_entry()
+    entry.add_to_hass(hass)
+    gateway = (await mock_client.get_gateways())[0]
+    main = (await mock_client.get_devices(gateway.installation_id, gateway.serial))[0]
+    online = await mock_client.refresh_device(main)
+    eebus = replace(main, id="EEBUS")
+    offline = ViDeviceCommunicationError(
+        "DEVICE_OFFLINE", error_type="DEVICE_COMMUNICATION_ERROR"
+    )
+    registry = er.async_get(hass)
+
+    def identities() -> set[tuple[str, str, str | None]]:
+        return {
+            (entity.entity_id, entity.unique_id, entity.device_id)
+            for entity in er.async_entries_for_config_entry(registry, entry.entry_id)
+        }
+
+    with (
+        patch(
+            "custom_components.vi_climate_devices.ViessmannClient",
+            return_value=mock_client,
+        ),
+        patch(
+            "homeassistant.helpers.config_entry_oauth2_flow.async_get_config_entry_implementation",
+            return_value=MagicMock(),
+        ),
+        patch(
+            "homeassistant.helpers.config_entry_oauth2_flow.OAuth2Session.async_ensure_token_valid",
+            return_value=None,
+        ),
+        patch("custom_components.vi_climate_devices.HAAuth"),
+        patch.object(mock_client, "get_devices", return_value=[main, eebus]),
+        patch.object(
+            mock_client, "refresh_device", side_effect=[online, offline]
+        ) as refresh,
+    ):
+        # Act: Set up while EEBUS is unavailable.
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        initial = identities()
+        assert initial
+        refresh.assert_awaited_with(eebus)
+
+        # Act: Recover EEBUS during the next daily inventory.
+        refresh.side_effect = [online, replace(online, id="EEBUS")]
+        assert entry.runtime_data._last_inventory_at is not None
+        entry.runtime_data._last_inventory_at -= timedelta(days=1)
+        await entry.runtime_data.async_refresh()
+        await hass.async_block_till_done()
+
+        # Assert: New entities join the same entry without replacing existing IDs.
+        recovered = identities()
+        assert initial < recovered
+        assert any("-EEBUS-" in uid for _, uid, _ in recovered - initial)
+        assert await hass.config_entries.async_unload(entry.entry_id)

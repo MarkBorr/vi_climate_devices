@@ -4,7 +4,6 @@ import asyncio
 import logging
 from dataclasses import replace
 from datetime import timedelta
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -30,7 +29,10 @@ from vi_api_client import (
     ViAuthError,
     ViClient,
     ViConnectionError,
+    ViDeviceCommunicationError,
     ViError,
+    ViRateLimitError,
+    ViResponseError,
 )
 
 from custom_components.vi_climate_devices.const import DOMAIN
@@ -66,12 +68,7 @@ async def test_data_coordinator_merges_new_devices_from_daily_inventory(
     # Arrange: A previously known device is absent from a successful fresh inventory.
     retained_device = _build_device(device_id="device-0", gateway_serial="gw-main")
     discovered_device = _build_device(device_id="device-1", gateway_serial="gw-new")
-    mock_client.get_installations = AsyncMock(
-        return_value=[SimpleNamespace(id="installation-1")]
-    )
-    mock_client.get_full_installation_status = AsyncMock(
-        return_value=[discovered_device]
-    )
+    mock_client.get_devices = AsyncMock(return_value=[discovered_device])
     mock_client.refresh_gateway_devices = AsyncMock(
         side_effect=[
             _refresh_result([retained_device]),
@@ -90,8 +87,7 @@ async def test_data_coordinator_merges_new_devices_from_daily_inventory(
         "gw-main_device-0": retained_device,
         "gw-new_device-1": discovered_device,
     }
-    mock_client.get_installations.assert_awaited_once()
-    mock_client.get_full_installation_status.assert_awaited_once_with("installation-1")
+    mock_client.get_devices.assert_awaited_once()
 
 
 def _build_device(
@@ -332,12 +328,7 @@ async def test_data_coordinator_discovers_devices_and_filters_ignored_ids(
         gateway_serial="gw-ignored",
         model_id="Gateway",
     )
-    mock_client.get_installations = AsyncMock(
-        return_value=[SimpleNamespace(id="installation-1")]
-    )
-    mock_client.get_full_installation_status = AsyncMock(
-        return_value=[active_device, ignored_device]
-    )
+    mock_client.get_devices = AsyncMock(return_value=[active_device, ignored_device])
     mock_client.refresh_gateway_devices = AsyncMock(
         return_value=_refresh_result([active_device])
     )
@@ -349,6 +340,7 @@ async def test_data_coordinator_discovers_devices_and_filters_ignored_ids(
     # Assert: Only the real device survives discovery and is tracked for updates.
     assert result == {"gw-main_device-0": active_device}
     assert coordinator._known_devices == [active_device]
+    mock_client.refresh_gateway_devices.assert_awaited_once_with([active_device])
 
 
 @pytest.mark.asyncio
@@ -687,12 +679,7 @@ async def test_confirmed_write_survives_partial_failure_and_recovery(
     recovered_device = _build_curve_device(slope=1.3, shift=0.0)
     other_device = replace(initial_device, id="device-1")
     other_written_device = replace(written_device, id="device-1")
-    mock_client.get_installations = AsyncMock(
-        return_value=[SimpleNamespace(id="installation-1")]
-    )
-    mock_client.get_full_installation_status = AsyncMock(
-        return_value=[initial_device, other_device]
-    )
+    mock_client.get_devices = AsyncMock(return_value=[initial_device, other_device])
     mock_client.refresh_gateway_devices = AsyncMock(
         return_value=_refresh_result([initial_device, other_device])
     )
@@ -760,12 +747,7 @@ async def test_refresh_waits_for_write_and_polls_confirmed_device(
     initial_device = _build_curve_device(slope=0.7, shift=0.0)
     written_device = _build_curve_device(slope=1.2, shift=0.0)
     other_device = replace(initial_device, id="device-1")
-    mock_client.get_installations = AsyncMock(
-        return_value=[SimpleNamespace(id="installation-1")]
-    )
-    mock_client.get_full_installation_status = AsyncMock(
-        return_value=[initial_device, other_device]
-    )
+    mock_client.get_devices = AsyncMock(return_value=[initial_device, other_device])
     mock_client.refresh_gateway_devices = AsyncMock(
         return_value=_refresh_result([initial_device, other_device])
     )
@@ -1062,12 +1044,7 @@ async def test_write_after_full_outage_preserves_availability_until_poll(
     initial_device = _build_curve_device(slope=0.7, shift=0.0)
     other_device = replace(initial_device, id="device-1")
     written_device = _build_curve_device(slope=1.2, shift=0.0)
-    mock_client.get_installations = AsyncMock(
-        return_value=[SimpleNamespace(id="installation-1")]
-    )
-    mock_client.get_full_installation_status = AsyncMock(
-        return_value=[initial_device, other_device]
-    )
+    mock_client.get_devices = AsyncMock(return_value=[initial_device, other_device])
     mock_client.refresh_gateway_devices = AsyncMock(
         side_effect=_successful_gateway_refresh
     )
@@ -1143,3 +1120,93 @@ async def test_write_after_full_outage_preserves_availability_until_poll(
     finally:
         remove_listener()
         await coordinator.async_shutdown()
+
+
+def _offline_error() -> ViDeviceCommunicationError:
+    return ViDeviceCommunicationError(
+        "DEVICE_OFFLINE", error_type="DEVICE_COMMUNICATION_ERROR"
+    )
+
+
+@pytest.mark.parametrize("extra_ids", [(), ("EEBUS",), ("1",), ("1", "EEBUS")])
+async def test_first_poll_retries_missing_devices_without_repeating_inventory(
+    hass: HomeAssistant, mock_client, extra_ids: tuple[str, ...]
+) -> None:
+    # Arrange: The fixture gateway omits the requested IDs, so the client
+    # falls back to individual refreshes.
+    main = _build_device(device_id="0", gateway_serial="gw-main")
+    missing = [replace(main, id=device_id) for device_id in extra_ids]
+    mock_client.get_devices = AsyncMock(
+        return_value=[replace(device, features=[]) for device in [main, *missing]]
+    )
+    mock_client.refresh_device = AsyncMock(
+        side_effect=[main, *[_offline_error() for _ in missing]]
+    )
+    coordinator = _build_coordinator(hass, mock_client)
+
+    # Act: Discover the account with some devices offline.
+    data = await coordinator._async_update_data()
+
+    # Assert: Each device is fetched only once.
+    assert data["gw-main_0"].features
+    assert coordinator.is_device_available("gw-main_0")
+    assert [call.args[0].id for call in mock_client.refresh_device.await_args_list] == [
+        "0",
+        *extra_ids,
+    ]
+    for device in missing:
+        assert not coordinator.is_device_available(f"gw-main_{device.id}")
+
+    # Act: Recover on the next regular poll.
+    mock_client.refresh_device.side_effect = [main, *missing]
+    recovered = await coordinator._async_update_data()
+
+    # Assert: The same identities now carry features.
+    mock_client.get_devices.assert_awaited_once()
+    assert recovered.keys() == data.keys()
+    for device in missing:
+        key = f"gw-main_{device.id}"
+        assert coordinator.is_device_available(key)
+        assert recovered[key] == device
+
+
+async def test_first_poll_fails_when_only_ignored_or_offline_devices_exist(
+    hass: HomeAssistant, mock_client
+) -> None:
+    mock_client.get_devices = AsyncMock(
+        return_value=[
+            _build_device(device_id=device_id, gateway_serial="gw-main")
+            for device_id in ("gateway", "EEBUS", "1")
+        ]
+    )
+    mock_client.refresh_device = AsyncMock(side_effect=_offline_error())
+    coordinator = _build_coordinator(hass, mock_client)
+
+    with pytest.raises(UpdateFailed):
+        await coordinator._async_update_data()
+
+    assert mock_client.refresh_device.await_count == 2
+
+
+@pytest.mark.parametrize(
+    "failure", [ViAuthError, ViRateLimitError, ViResponseError, ViError]
+)
+async def test_first_poll_propagates_global_errors_after_successful_gateway(
+    hass: HomeAssistant, mock_client, failure: type[ViError]
+) -> None:
+    # Arrange: The first gateway answers before the second fails.
+    main = _build_device(device_id="0", gateway_serial="gw-main")
+    other = replace(main, gateway_serial="gw-other")
+    mock_client.get_devices = AsyncMock(return_value=[main, other])
+    error = failure("private detail")
+    mock_client.refresh_gateway_devices = AsyncMock(
+        side_effect=[_refresh_result([main]), error]
+    )
+    coordinator = _build_coordinator(hass, mock_client)
+
+    # Act and assert: A partial result cannot hide a global error.
+    with pytest.raises(
+        ConfigEntryAuthFailed if failure is ViAuthError else UpdateFailed
+    ) as raised:
+        await coordinator._async_update_data()
+    assert raised.value.__cause__ is error
