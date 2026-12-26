@@ -31,9 +31,11 @@ from .exceptions import (
 )
 from .utils import (
     beautify_name,
+    can_control_room_level,
     get_feature_number_value,
     get_suggested_precision,
     is_feature_ignored,
+    room_level_name,
 )
 
 PARALLEL_UPDATES = 0
@@ -245,6 +247,24 @@ def _discover_numbers(
                 if is_feature_ignored(feature.name, IGNORED_FEATURES):
                     continue
 
+                if room_name := room_level_name(feature):
+                    if can_control_room_level(feature):
+                        entities.append(
+                            ViClimateNumber(
+                                coordinator,
+                                map_key,
+                                feature.name,
+                                NumberEntityDescription(
+                                    key=feature.name,
+                                    name=room_name,
+                                    device_class=NumberDeviceClass.TEMPERATURE,
+                                    native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+                                    mode=NumberMode.BOX,
+                                ),
+                            )
+                        )
+                    continue
+
                 # Numbers need a writable feature and bounded constraints.
                 if (
                     not feature.is_writable
@@ -369,7 +389,10 @@ class ViClimateNumber(ViClimateFeatureEntity, NumberEntity):  # pyright: ignore[
     async def async_set_native_value(self, value: float) -> None:
         """Update the current value."""
         feat = self.feature_data
-        if not feat:
+        if not feat or (
+            room_level_name(feat)
+            and (not self.available or not can_control_room_level(feat))
+        ):
             raise home_assistant_error(ExceptionTranslationKey.FEATURE_UNAVAILABLE)
 
         self._optimistic_value = value

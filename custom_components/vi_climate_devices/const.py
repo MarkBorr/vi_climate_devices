@@ -5,7 +5,7 @@ import re
 DOMAIN = "vi_climate_devices"
 
 # Devices to ignore during discovery to prevent API calls
-IGNORED_DEVICES = ["gateway", "RoomControl-1"]
+IGNORED_DEVICES = ["gateway"]
 
 # List of thoroughly tested device model_id values.
 # Only these devices will have auto-discovered entities disabled by default,

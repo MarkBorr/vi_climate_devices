@@ -16,6 +16,7 @@ from vi_api_client import Device, Feature, FeatureConstraints, ViError, redact_d
 
 from .const import DOMAIN
 from .coordinator import ViClimateDataUpdateCoordinator
+from .utils import can_control_room_level, room_level_name
 
 type JsonValue = (
     bool | float | int | str | list[JsonValue] | dict[str, JsonValue] | None
@@ -92,7 +93,7 @@ def _serialize_device(device: Device, labels: tuple[str, str, str]) -> JsonObjec
         "type": redacted_device.device_type,
         "status": redacted_device.status,
         "features": [
-            _serialize_feature(feature)
+            _serialize_feature(feature, redacted_device)
             for feature in sorted(
                 redacted_device.features, key=lambda feature: feature.name
             )
@@ -100,9 +101,9 @@ def _serialize_device(device: Device, labels: tuple[str, str, str]) -> JsonObjec
     }
 
 
-def _serialize_feature(feature: Feature) -> JsonObject:
+def _serialize_feature(feature: Feature, device: Device) -> JsonObject:
     """Return the diagnostics projection for one redacted cached feature."""
-    return {
+    result: JsonObject = {
         "name": feature.name,
         "value": _serialize_value(feature.value),
         "unit": feature.unit,
@@ -111,6 +112,13 @@ def _serialize_feature(feature: Feature) -> JsonObject:
         "is_writable": feature.is_writable,
         "constraints": _serialize_constraints(feature.constraints),
     }
+    if room_level_name(feature):
+        result["is_settable"] = feature.is_settable
+        result["has_control"] = can_control_room_level(feature)
+        result["commands"] = list(
+            device.get_command_names(feature.name.removesuffix(".temperature"))
+        )
+    return result
 
 
 async def async_get_config_entry_diagnostics(

@@ -211,3 +211,31 @@ def get_suggested_precision(step: float | None) -> int | None:
         return len(step_str.split(".")[1])
 
     return 0
+
+
+ROOM_LEVEL = re.compile(
+    r"rooms\.(\d+)\.temperature\.levels\.([a-zA-Z]+)\.(heating|cooling)(?:\.temperature)?"
+)
+
+
+def room_level_name(feature: Feature) -> str | None:
+    """Identify a room program setpoint using the API's room index."""
+    match = ROOM_LEVEL.fullmatch(feature.name)
+    if not match:
+        return None
+    room, level, mode = match.groups()
+    return f"Room {room} {level.title()} {mode.title()} Setpoint"
+
+
+def can_control_room_level(feature: Feature) -> bool:
+    """Require a numeric command with explicit limits for a room setpoint."""
+    limits = feature.constraints
+    return (
+        feature.is_settable
+        and feature.unit in (None, "celsius")
+        and get_feature_number_value(feature.value) is not None
+        and limits is not None
+        and limits.min is not None
+        and limits.max is not None
+        and limits.min < limits.max
+    )

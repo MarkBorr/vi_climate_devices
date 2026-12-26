@@ -64,11 +64,13 @@ from .status_messages import (
 from .utils import (
     api_value_to_option_key,
     beautify_name,
+    can_control_room_level,
     get_feature_string_value,
     is_feature_boolean_like,
     is_feature_ignored,
     is_sensor_status_companion,
     normalize_sensor_value,
+    room_level_name,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -1828,7 +1830,7 @@ def _get_auto_discovery_description(feature: Feature) -> SensorEntityDescription
 
     return SensorEntityDescription(
         key=feature.name,
-        name=beautify_name(feature.name),
+        name=room_level_name(feature) or beautify_name(feature.name),
         native_unit_of_measurement=native_unit,
         device_class=device_class,
         state_class=state_class,
@@ -1925,7 +1927,12 @@ def _discover_realtime_sensors(
             # If not writable (Sensors) and not boolean-like
             # (Binary Sensor platform handles all boolean-like values)
             if (
-                not feature.is_writable
+                (
+                    not feature.is_writable
+                    or (
+                        room_level_name(feature) and not can_control_room_level(feature)
+                    )
+                )
                 and not is_feature_boolean_like(feature.value)
                 and not is_feature_ignored(feature.name, READ_ONLY_FALLBACK_EXCLUSIONS)
             ):

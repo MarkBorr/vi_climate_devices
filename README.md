@@ -112,8 +112,16 @@ The following are not represented as Home Assistant devices:
 
 - Equipment that is not visible in the Viessmann account or whose API package
   does not grant access to its features.
-- API gateway entries and `RoomControl-1`, which are intentionally ignored by
-  the integration.
+- API gateway entries, which are intentionally ignored by the integration.
+
+### ViCare room control (test version)
+
+RoomControl-1 participates in gateway polling. Room numbers use the API index.
+Each reported heating or cooling temperature level appears as a sensor or,
+when the API provides a usable numeric write command with both limits, as a
+number. Changing a level edits the program setpoint and may persist across
+schedule changes. Entry diagnostics include command names and control
+availability for these levels. No additional write permissions are granted.
 
 ## Prerequisites
 
