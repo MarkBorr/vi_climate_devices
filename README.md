@@ -143,24 +143,19 @@ placeholder such as `123` when Home Assistant asks for it.
 <!-- ha-marketplace:exclude-start -->
 ## Installation
 
-### Marketplace (recommended)
+### Marketplace (Home Assistant 2026.11 or newer)
 
-[![Open your Home Assistant instance and open this repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=ignazhabibi&repository=vi_climate_devices&category=integration)
-
-1. Select the button above, or go to **Settings › Marketplace**, search for
-   **Viessmann Climate Devices**, and choose **Install**.
-2. Restart Home Assistant when prompted.
-
-The Marketplace is built into Home Assistant 2026.11 and newer (available to
-administrators, no GitHub account required).
+Add `https://github.com/MarkBorr/vi_climate_devices` as a custom integration
+repository. Enable beta versions, select `v8.0.3-beta.1` and restart Home Assistant.
+Keep the existing configuration entry.
 
 ### Manual installation
 
-1. Download `vi_climate_devices.zip` from the
-   [latest release](https://github.com/ignazhabibi/vi_climate_devices/releases).
-2. Extract its contents into `custom_components/vi_climate_devices/` in your
-   Home Assistant configuration directory.
-3. Restart Home Assistant.
+Download the source ZIP from the
+[beta release](https://github.com/MarkBorr/vi_climate_devices/releases/tag/v8.0.3-beta.1).
+Back up your current installation and copy only the extracted
+`custom_components/vi_climate_devices` folder into your Home Assistant
+`custom_components` directory. Restart Home Assistant.
 <!-- ha-marketplace:exclude-end -->
 
 ## Configuration
